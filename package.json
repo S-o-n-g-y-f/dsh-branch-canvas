@@ -1,0 +1,62 @@
+{
+  "name": "dsh-branch-canvas",
+  "version": "0.1.0",
+  "description": "Branch canvas for DeepSeek Harness sessions. Project the native session log into a zoomable conversation map with fork relationships.",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "session",
+    "canvas",
+    "branch",
+    "visualization"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/S-o-n-g-y-f/dsh-branch-canvas.git"
+  },
+  "homepage": "https://github.com/S-o-n-g-y-f/dsh-branch-canvas#readme",
+  "bugs": {
+    "url": "https://github.com/S-o-n-g-y-f/dsh-branch-canvas/issues"
+  },
+  "meta": {
+    "title": "DSH Branch Canvas",
+    "description": "把 DSH 原生会话日志投影为分支画板：主干横向，分叉向下，左侧任务列表点选单任务视图。"
+  },
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node test/projector.test.mjs && node test/layout.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.0 <0.3.0",
+    "node": ">=22.19.0"
+  }
+}
