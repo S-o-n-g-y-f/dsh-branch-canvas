@@ -27,32 +27,10 @@
 
 ## 安装
 
-把 `S-o-n-g-y-f` 换成你的 GitHub 用户名（README、`package.json`、`LICENSE` 三处）。
-
-从 npm 安装：
-
-```sh
-dsh plugin --profile <profile> add dsh-branch-canvas
-```
-
-从 GitHub 安装：
+从 GitHub 仓库安装（推荐，无需本地 clone）：
 
 ```sh
 dsh plugin --profile <profile> add github:S-o-n-g-y-f/dsh-branch-canvas
-```
-
-本地目录安装：
-
-```sh
-git clone https://github.com/S-o-n-g-y-f/dsh-branch-canvas.git
-dsh plugin --profile desktop add link:<插件绝对路径>
-```
-
-`link:` 是本机已装插件采用的写法，路径用正斜杠。
-
-桌面端必须用**随桌面端一起安装的那份 CLI**（`%LOCALAPPDATA%` 之外的安装目录里找 `resources/runtime/cli/bin/dsh.cmd`）；PATH 里 `npx` 装的 `dsh` 管理 desktop profile 会报「managed exclusively by the Electron application」。安装前**完全退出桌面端**（窗口 + 托盘进程），否则 profile 写入会被覆盖。
-
-装完重启 DSH 桌面端，打开左侧栏的「分支画板」图标。核对两处都出现 `dsh-branch-canvas`：`~/.dsh/profiles/desktop/package.json` 的 `dependencies` 与 `dsh.profile.bundles`。
 
 ## 开发
 
