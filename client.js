@@ -50,6 +50,9 @@ window.__ModuleLoader__.load({
       'forkDone': '分支已创建并打开',
       'forkAt': '切点',
       'treeCount': '当前图',
+      'workspace': '工作区',
+      'allWorkspaces': '全部工作区',
+      'byWorkspace': '按工作区分组',
     }
     const en = {
       'panel': 'Branch Canvas',
@@ -78,6 +81,9 @@ window.__ModuleLoader__.load({
       'forkDone': 'Branch created and opened',
       'forkAt': 'cut',
       'treeCount': 'in view',
+      'workspace': 'Workspace',
+      'allWorkspaces': 'All workspaces',
+      'byWorkspace': 'Grouped by workspace',
     }
 
     function injectStyles() {
@@ -101,6 +107,9 @@ window.__ModuleLoader__.load({
         '.bc-row.on{background:var(--bc-strong)}',
         '.bc-row .bc-txt{overflow:hidden;text-overflow:ellipsis}',
         '.bc-row .bc-dot{width:8px;height:8px;border-radius:50%;flex:0 0 8px;background:#4f46e5}',
+        '.bc-group{padding:8px 6px 3px;font-size:11px;opacity:.62;letter-spacing:.03em;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+        '.bc-group:hover{opacity:1}',
+        '.bc-group.on{opacity:1;color:#4f46e5;font-weight:600}',
         '.bc-stage{flex:1;position:relative;min-width:0;overflow:hidden}',
         '.bc-viewport{position:absolute;inset:0;overflow:hidden;cursor:grab;background-image:radial-gradient(circle,var(--bc-line) 1px,transparent 1px);background-size:22px 22px}',
         '.bc-viewport.grab{cursor:grabbing}',
@@ -151,6 +160,34 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // Sessions carry their DSH workspace path (cwd). Group by the full path
+    // so two folders with the same last segment never merge; show only the
+    // last segment in the UI, with the full path as a tooltip.
+    function workspaceKey(cwd) {
+      return typeof cwd === 'string' && cwd ? cwd : '(无工作区)'
+    }
+
+    function workspaceLabel(key) {
+      if (key === '(无工作区)') return '默认工作区'
+      const parts = String(key).split(/[\\/]+/).filter(Boolean)
+      return parts[parts.length - 1] || key
+    }
+
+    function groupByWorkspace(sessions) {
+      const groups = []
+      const byKey = {}
+      sessions.forEach((session) => {
+        const key = workspaceKey(session.cwd)
+        if (!byKey[key]) {
+          byKey[key] = { key, label: workspaceLabel(key), sessions: [] }
+          groups.push(byKey[key])
+        }
+        byKey[key].sessions.push(session)
+      })
+      groups.sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
+      return groups
+    }
+
     // One task at a time: build the parent/child index over all sessions,
     // then draw only the active task and its forks.
     function treeIndex(sessions) {
@@ -179,9 +216,16 @@ window.__ModuleLoader__.load({
       return 'M' + x1 + ' ' + y1 + ' C' + mid + ' ' + y1 + ' ' + mid + ' ' + y2 + ' ' + x2 + ' ' + y2
     }
 
+    // Gentle downward sag: leaves the source straight down, bows slightly,
+    // then settles into the child header. Keeps the vertical feel without
+    // looking like a rigid ruler.
     function vcurve(x1, y1, x2, y2) {
-      const mid = (y1 + y2) / 2
-      return 'M' + x1 + ' ' + y1 + ' C' + x1 + ' ' + mid + ' ' + x2 + ' ' + mid + ' ' + x2 + ' ' + y2
+      const dy = Math.max(1, y2 - y1)
+      const bend = Math.min(24, Math.max(8, dy / 5))
+      return 'M' + x1 + ' ' + y1 +
+        ' C' + (x1 + bend) + ' ' + (y1 + dy * 0.4) +
+        ' ' + (x2 + bend) + ' ' + (y2 - dy * 0.4) +
+        ' ' + x2 + ' ' + y2
     }
 
     function CanvasPage(props) {
@@ -204,6 +248,7 @@ window.__ModuleLoader__.load({
       const [busyId, setBusyId] = useState('')
       const [notice, setNotice] = useState('')
       const [activeId, setActiveId] = useState('')
+      const [workspace, setWorkspace] = useState('')
       const sessionsSvc = props.sessionsSvc
 
       function forkFrom(node) {
@@ -249,10 +294,13 @@ window.__ModuleLoader__.load({
             setData(json)
             const list = (json && json.sessions) || []
             const idx = treeIndex(list)
-            const roots = list.filter((s) => !s.parent || !idx.byId[s.parent])
+            const candidatesRoot = workspace
+              ? list.filter((s) => workspaceKey(s.cwd) === workspace)
+              : list
+            const roots = candidatesRoot.filter((s) => !s.parent || !idx.byId[s.parent])
             setActiveId((prev) => {
-              if (prev && idx.byId[prev]) return prev
-              return roots[0] ? roots[0].id : (list[0] ? list[0].id : '')
+              if (prev && candidatesRoot.some((s) => s.id === prev)) return prev
+              return roots[0] ? roots[0].id : (candidatesRoot[0] ? candidatesRoot[0].id : '')
             })
             setSelected(null)
             setLoading(false)
@@ -273,7 +321,11 @@ window.__ModuleLoader__.load({
         function walk(session, depth, forkX) {
           if (seen[session.id]) return
           seen[session.id] = true
-          const indent = depth * 36
+          // Align a forked session under the card that spawned it, so the
+          // fork edge can be a single straight vertical line.
+          const indent = depth === 0 ? 0 : (typeof forkX === 'number'
+            ? forkX + CARD_W / 2 - HEAD_W / 2
+            : depth * 36)
           const headerY = row * ROW_H
           nodes.push({
             id: 'header:' + session.id,
@@ -305,15 +357,21 @@ window.__ModuleLoader__.load({
           })
           row++
 
-          // Forks drop down from the card closest to the child's start time.
+          // Forks drop from the exact inherited cut, falling back to time guess.
           const kids = (index.children[session.id] || []).slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
           kids.forEach((kid) => {
-            let anchor = session.cards[0]
-            for (const card of session.cards) {
-              if (card.time <= (kid.createdAt || Infinity)) anchor = card
+            let anchor = null
+            if (typeof kid.forkSeq === 'number') {
+              anchor = nodes.filter((n) => n.sessionId === session.id && n.kind === 'card' && n.forkAt === kid.forkSeq)[0]
             }
-            const anchorNode = anchor && nodes.filter((n) => n.id === anchor.id)[0]
-            walk(kid, depth + 1, anchorNode ? anchorNode.x : indent)
+            if (!anchor) {
+              let guess = session.cards[0]
+              for (const card of session.cards) {
+                if (card.time <= (kid.createdAt || Infinity)) guess = card
+              }
+              anchor = guess && nodes.filter((n) => n.id === guess.id)[0]
+            }
+            walk(kid, depth + 1, anchor ? anchor.x : indent)
           })
         }
 
@@ -327,7 +385,10 @@ window.__ModuleLoader__.load({
         const cards = cardsRef.current
         const edges = edgesRef.current
         if (!viewport || !world || !cards || !edges || !data) return
-        const nodes = layout(data.sessions || [], activeId)
+        const scoped = workspace
+          ? (data.sessions || []).filter((s) => workspaceKey(s.cwd) === workspace)
+          : (data.sessions || [])
+        const nodes = layout(scoped, activeId)
         nodesRef.current = nodes
         const byId = {}
         nodes.forEach((node) => { byId[node.id] = node })
@@ -380,9 +441,9 @@ window.__ModuleLoader__.load({
           if (node.kind !== 'header' || node.forkX == null) return
           const parentCards = cardsBySession[node.parent] || []
           const source = parentCards.filter((c) => c.x === node.forkX)[0] || parentCards[0]
-          const x1 = source ? source.x + CARD_W / 2 : node.forkX + CARD_W / 2
-          const y1 = source ? source.y + CARD_H : node.y
-          lines.push(vcurve(x1, y1, node.x + HEAD_W / 2, node.y))
+            const x1 = source ? source.x + CARD_W / 2 : node.forkX + CARD_W / 2
+            const y1 = source ? source.y + CARD_H : node.y
+            lines.push(vcurve(x1, y1, node.x + HEAD_W / 2, node.y))
         })
         edges.innerHTML = lines.map((d) => '<path class="bc-edge" d="' + d + '"/>').join('')
         applyView()
@@ -433,8 +494,8 @@ window.__ModuleLoader__.load({
       // Initial zoom is a fixed 50% so cards stay readable; ⌖ still fits to viewport.
       function initialView() { centerAt(0.5) }
 
-      useEffect(() => { paint() }, [data, revision, term, selected, busyId, activeId])
-      useEffect(() => { const id = setTimeout(initialView, 40); return () => clearTimeout(id) }, [data, activeId])
+      useEffect(() => { paint() }, [data, revision, term, selected, busyId, activeId, workspace])
+      useEffect(() => { const id = setTimeout(initialView, 40); return () => clearTimeout(id) }, [data, activeId, workspace])
 
       useEffect(() => {
         const viewport = viewportRef.current
@@ -498,13 +559,15 @@ window.__ModuleLoader__.load({
       }, [data])
 
       const sessions = (data && data.sessions) || []
-      const tree = treeIndex(sessions)
-      const cardCount = sessions.reduce((sum, session) => sum + session.cards.length, 0)
+      const groups = groupByWorkspace(sessions)
+      const scoped = workspace ? sessions.filter((session) => workspaceKey(session.cwd) === workspace) : sessions
+      const tree = treeIndex(scoped)
+      const cardCount = scoped.reduce((sum, session) => sum + session.cards.length, 0)
       const activeTreeCount = (function countTree(id) {
         let total = 1
         ;(tree.children[id] || []).forEach((kid) => { total += countTree(kid.id) })
         return total
-      })(activeId || (sessions[0] && sessions[0].id) || '')
+      })(activeId || (scoped[0] && scoped[0].id) || '')
 
       return h('div', { className: 'bc-app', ref: hostRef },
         h('div', { className: 'bc-top' },
@@ -523,23 +586,48 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'bc-main' },
           h('aside', { className: 'bc-tree' },
-            h('div', { className: 'bc-treehead' }, t('sessions') + ' · ' + sessions.length + ' / ' + t('cards') + ' ' + cardCount + ' · ' + t('treeCount') + ' ' + activeTreeCount),
-            sessions.map((session) => {
-              const depth = tree.depthOf(session.id)
-              const isActive = session.id === (activeId || (sessions[0] && sessions[0].id))
-              return h('div', {
-                key: session.id,
-                className: 'bc-row' + (isActive ? ' on' : ''),
-                title: session.title,
-                onClick: () => {
-                  setActiveId(session.id)
-                  setSelected(null)
-                  setNotice('')
-                },
+            h('div', { className: 'bc-treehead' }, t('byWorkspace') + ' · ' + scoped.length + ' / ' + t('cards') + ' ' + cardCount + ' · ' + t('treeCount') + ' ' + activeTreeCount),
+            h('div', {
+              key: '__all__',
+              className: 'bc-group' + (workspace ? '' : ' on'),
+              title: t('allWorkspaces'),
+              onClick: () => {
+                setWorkspace('')
+                setActiveId('')
+                setSelected(null)
               },
-                h('span', { className: 'bc-depth' }, depth ? '↳'.repeat(Math.min(depth, 3)) : '•'),
-                h('span', { className: 'bc-dot' }),
-                h('span', { className: 'bc-txt' }, session.title)
+            }, '◉ ' + t('allWorkspaces') + ' (' + sessions.length + ')'),
+            groups.map((group) => {
+              const isCurrent = workspace === group.key
+              const visible = !workspace || isCurrent
+              return h('div', { key: group.key },
+                h('div', {
+                  className: 'bc-group' + (isCurrent ? ' on' : ''),
+                  title: group.key || t('workspace'),
+                  onClick: () => {
+                    setWorkspace(isCurrent ? '' : group.key)
+                    setActiveId('')
+                    setSelected(null)
+                  },
+                }, (isCurrent ? '▾ ' : '▸ ') + group.label + ' (' + group.sessions.length + ')'),
+                visible ? group.sessions.map((session) => {
+                  const depth = tree.depthOf(session.id)
+                  const isActive = session.id === (activeId || (scoped[0] && scoped[0].id))
+                  return h('div', {
+                    key: session.id,
+                    className: 'bc-row' + (isActive ? ' on' : ''),
+                    title: session.title,
+                    onClick: () => {
+                      setActiveId(session.id)
+                      setSelected(null)
+                      setNotice('')
+                    },
+                  },
+                    h('span', { className: 'bc-depth' }, depth ? '↳'.repeat(Math.min(depth, 3)) : '•'),
+                    h('span', { className: 'bc-dot' }),
+                    h('span', { className: 'bc-txt' }, session.title)
+                  )
+                }) : null
               )
             })
           ),

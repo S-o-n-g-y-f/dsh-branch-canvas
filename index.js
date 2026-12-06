@@ -52,6 +52,64 @@ async function indexTitles(query, ids) {
   return result
 }
 
+// Native fork() does NOT write header.parentSession. It copies an inclusive
+// prefix of the parent log into the child and appends a session/end-seed marker
+// with data.inherited === true. Rebuild lineage from that inherited prefix:
+// fingerprint each session's first N events, then match a seeded child's
+// prefix against every other session's prefix to recover parent and cut seq.
+function fingerprint(events, count) {
+  const parts = []
+  for (let i = 0; i < count && i < events.length; i++) {
+    const event = events[i]
+    if (!event || typeof event.seq !== 'number') return null
+    parts.push(event.seq + '|' + event.type + '|' + JSON.stringify(event.data == null ? null : event.data))
+  }
+  return parts.length ? parts.join('\n') : null
+}
+
+function inheritedPrefix(events) {
+  let mark = -1
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i]
+    if (event && event.type === 'session/end-seed' && event.data && event.data.inherited === true) {
+      mark = i
+      break
+    }
+  }
+  if (mark <= 0) return null
+  return { count: mark, cutSeq: events[mark].seq - 1 }
+}
+
+function resolveLineage(logs, sessionIds) {
+  const prefixes = {}
+  for (const id of sessionIds) {
+    const events = logs[id]
+    if (!events || !events.length) continue
+    const full = fingerprint(events, events.length)
+    if (full) prefixes[id] = full
+  }
+  const lineage = {}
+  for (const id of sessionIds) {
+    const events = logs[id]
+    if (!events || !events.length) continue
+    const inherited = inheritedPrefix(events)
+    if (!inherited) continue
+    const childPrefix = fingerprint(events, inherited.count)
+    if (!childPrefix) continue
+    let parent = null
+    for (const candidate of sessionIds) {
+      if (candidate === id) continue
+      const candidatePrefix = prefixes[candidate]
+      if (!candidatePrefix || !candidatePrefix.startsWith(childPrefix)) continue
+      // Prefer the shortest parent (closest ancestor) on nested forks.
+      const current = parent ? prefixes[parent] : null
+      if (!current || candidatePrefix.length < current.length) parent = candidate
+    }
+    if (parent) lineage[id] = { parent, forkSeq: inherited.cutSeq }
+  }
+  return lineage
+}
+
 export function apply(ctx) {
   const query = ctx.sessionQuery
   const connection = ctx.connection
@@ -61,18 +119,29 @@ export function apply(ctx) {
     const selected = records.slice(0, SESSION_LIMIT)
     const titles = await indexTitles(query, selected.map((record) => (record.header || record).id).filter(Boolean))
     const sessions = []
+    const logs = {}
+    const sessionIds = []
 
     for (const record of selected) {
       const header = record.header || record
       if (!header || !header.id || header.origin === 'subagent') continue
-
-      let events
       try {
         const full = await query.readSession(header.id)
-        events = (full && full.events) || []
+        logs[header.id] = (full && full.events) || []
+        sessionIds.push(header.id)
       } catch (_error) {
         continue
       }
+    }
+
+    // Native fork() omits parentSession; recover it from the inherited log prefix.
+    const lineage = resolveLineage(logs, sessionIds)
+
+    for (const id of sessionIds) {
+      const record = selected.filter((r) => (r.header || r).id === id)[0]
+      const header = record.header || record
+      const events = logs[id]
+      const forkLink = lineage[id]
 
       const window = events.slice(-EVENT_LIMIT)
       // A fork cuts at an inclusive event seq. User cards cut at the exact
@@ -86,6 +155,8 @@ export function apply(ctx) {
       }
 
       const cards = []
+      const cutSeq = forkLink ? forkLink.forkSeq : null
+      let firstTitle = ''
       let turn = 0
       for (const event of window) {
         const data = event.data || {}
@@ -105,6 +176,12 @@ export function apply(ctx) {
         }
         if (!role || !content.trim()) continue
 
+        // A fork copies an inclusive prefix of its parent log. Those inherited
+        // turns are the parent's cards, not new work in this branch: keep the
+        // header (so the fork edge still lands) but skip the duplicate cards.
+        if (!firstTitle) firstTitle = clip(content, 44)
+        if (cutSeq != null && event.seq <= cutSeq) continue
+
         cards.push({
           id: header.id + ':' + event.seq,
           sessionId: header.id,
@@ -118,15 +195,18 @@ export function apply(ctx) {
         })
       }
 
-      if (!cards.length) continue
+      // A freshly forked branch may have no new turns yet. Keep it so the
+      // fork edge and its header still render; only plain empty logs are dropped.
+      if (!cards.length && !forkLink) continue
       const snapshot = titles[header.id]
-      const fallback = cards[0].title
+      const fallback = firstTitle || (forkLink ? '新分支' : '')
       sessions.push({
         id: header.id,
         title: (typeof snapshot === 'string' && snapshot) || fallback,
         createdAt: header.createdAt || 0,
         cwd: header.cwd || '',
-        parent: header.parentSession || null,
+        parent: header.parentSession || (forkLink && forkLink.parent) || null,
+        forkSeq: forkLink ? forkLink.forkSeq : null,
         cards: cards,
       })
     }
