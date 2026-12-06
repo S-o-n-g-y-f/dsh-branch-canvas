@@ -87,11 +87,62 @@ assert.ok(clientSource.includes('onCreated: (childId) => openSession(childId)'),
 assert.ok(clientSource.includes('const STEP_X = CARD_W + 34'), '主干卡片必须横向排列')
 assert.ok(clientSource.includes('vcurve(x1, y1, x2, y2'), '分叉必须向下连线')
 assert.ok(clientSource.includes('setActiveId(session.id)'), '左列点击必须切换当前任务')
-assert.ok(clientSource.includes('layout(data.sessions || [], activeId)'), '画布只渲染当前任务及其分叉')
+assert.ok(clientSource.includes('layout(scoped, activeId)'), '画布只渲染当前任务及其分叉')
 assert.ok(clientSource.includes('const CARD_W = 300'), '卡片必须放大')
 assert.ok(!clientSource.includes('COL_W'), '旧的纵向堆叠布局必须移除')
 assert.ok(clientSource.includes('function initialView() { centerAt(0.5) }'), '初始缩放固定为 50%')
 assert.ok(clientSource.includes('setTimeout(initialView, 40)'), '加载后套用 50% 初始视图')
-assert.ok(clientSource.includes('useEffect(() => { paint() }, [data, revision, term, selected, busyId, activeId])'), '交互重绘不改缩放')
+assert.ok(clientSource.includes('useEffect(() => { paint() }, [data, revision, term, selected, busyId, activeId, workspace])'), '交互重绘不改缩放')
+assert.ok(clientSource.includes('function groupByWorkspace(sessions)'), '会话必须按工作区分组')
+assert.ok(clientSource.includes('workspaceKey(s.cwd) === workspace'), '画布只画当前工作区的会话')
+assert.ok(clientSource.includes('className: \'bc-group\''), '左侧列表必须有工作区分组标题')
+assert.ok(clientSource.includes('byWorkspace'), '工作区分组必须有文案')
+
+// --- Native fork lineage ---------------------------------------------------
+// A real fork() copies the parent's event prefix and appends session/end-seed.
+// header.parentSession is NOT written, so the projector must infer lineage.
+const forkEvents = [
+  { type: 'turn/start', seq: 1, time: 2000, data: { turn: 1 } },
+  { type: 'user/message', seq: 2, time: 2001, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '父会话的问题' }] } },
+  { type: 'assistant/message', seq: 3, time: 2002, data: { turn: 1, message: { content: [{ type: 'text', text: '父会话的回答' }] } } },
+  { type: 'turn/end', seq: 4, time: 2003, data: { turn: 1, reason: 'completed' } },
+]
+const childEvents = [
+  ...forkEvents.map((e) => ({ ...e })),
+  { type: 'session/end-seed', seq: 5, time: 2003, data: { inherited: true } },
+  { type: 'turn/start', seq: 6, time: 3000, data: { turn: 2 } },
+  { type: 'user/message', seq: 7, time: 3001, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '子会话的问题' }] } },
+  { type: 'assistant/message', seq: 8, time: 3002, data: { turn: 2, message: { content: [{ type: 'text', text: '子会话的回答' }] } } },
+  { type: 'turn/end', seq: 9, time: 3003, data: { turn: 2, reason: 'completed' } },
+]
+
+let forkRoute
+const forkCtx = {
+  sessionQuery: {
+    listSessions: async () => [
+      { header: { id: 'parent', createdAt: 2000 } },
+      { header: { id: 'child', createdAt: 3000, isSeeded: true } },
+    ],
+    readSession: async (id) => ({ events: id === 'parent' ? forkEvents : childEvents }),
+    readTitleSnapshots: async () => [],
+  },
+  connection: { fetch: { register: (r) => { forkRoute = r } } },
+}
+apply(forkCtx)
+const forkBody = await (await forkRoute.fetch()).json()
+const forkParent = forkBody.sessions.filter((s) => s.id === 'parent')[0]
+const forkChild = forkBody.sessions.filter((s) => s.id === 'child')[0]
+assert.equal(forkParent.parent, null, '原生会话没有父')
+assert.equal(forkChild.parent, 'parent', 'fork 子会话必须从继承前缀反推出父会话')
+assert.equal(forkChild.forkSeq, 4, '切点必须是 end-seed 的上一个 seq')
+assert.equal(forkChild.cards.length, 2, '子会话只保留分叉后的新卡片，继承的旧对话不重复出现')
+assert.deepEqual(forkChild.cards.map((c) => c.title), ['子会话的问题', '子会话的回答'])
+assert.ok(!JSON.stringify(forkChild.cards).includes('父会话'), '父会话的对话不得在子会话里重复投影')
+assert.equal(forkParent.cards.length, 2, '父会话卡片不受影响')
+
+// The client must anchor the fork edge to that exact cut, not a time guess.
+const clientForFork = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+assert.ok(clientForFork.includes("n.forkAt === kid.forkSeq"), '分叉连线必须用精确切点定位卡片')
+assert.ok(clientForFork.includes("typeof kid.forkSeq === 'number'"), '客户端必须读取 forkSeq')
 
 console.log('projector: all assertions passed')
